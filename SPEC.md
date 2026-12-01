@@ -558,3 +558,35 @@ The following are normative design invariants:
 9. Revision-driven config ordering and rollback semantics are out of scope.
 10. Platform-specific execution logic remains outside the shared library.
 11. `state.<target>` and `state.get.<target>` are used exclusively for periodic and on-demand operational state; `status.<target>` and `status.get.<target>` are reserved for lifecycle and execution progress.
+
+---
+
+## 17. Health Reporting (`health.<target>`)
+
+`olg-nats-agent-core` provides transport-only APIs for periodic health snapshots over Core NATS (`health.<target>`), keeping health collection, sanity scoring, and cloud JSON-RPC formatting outside the shared library.
+
+### 17.1 `HealthEnvelope`
+
+```go
+type HealthEnvelope struct {
+    Version   int             `json:"version"`
+    Target    string          `json:"target"`
+    UUID      string          `json:"uuid"`
+    Timestamp time.Time       `json:"timestamp"`
+    Sanity    int             `json:"sanity"`
+    Payload   json.RawMessage `json:"payload"`
+}
+```
+
+- `UUID` must represent the **currently applied configuration UUID**.
+- `Sanity` must be between `0` and `100`.
+- `Target` and `Payload` must be non-empty.
+
+### 17.2 Transport APIs
+
+```go
+func (c *Client) PublishHealth(ctx context.Context, msg HealthEnvelope) error
+func (c *Client) SubscribeHealth(ctx context.Context, target string, handler func(context.Context, HealthEnvelope) error) error
+```
+
+Both APIs reuse existing subject validation (`health.<target>`), subscription registration, and NATS reconnect recovery.
