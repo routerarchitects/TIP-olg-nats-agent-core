@@ -578,9 +578,12 @@ type HealthEnvelope struct {
 }
 ```
 
-- `UUID` must represent the **currently applied configuration UUID**.
+- `Version` must be `1` (integer protocol version for `HealthEnvelope`).
+- `UUID` must represent the **currently applied configuration UUID** (or `""` before first configuration; never the desired UUID).
+- `Timestamp` must be non-zero.
 - `Sanity` must be between `0` and `100`.
-- `Target` and `Payload` must be non-empty.
+- `Target` must be non-empty, pass safe target naming, and match the `health.<target>` subject.
+- `Payload` must be non-empty valid JSON with a maximum size of `1 MB`.
 
 ### 17.2 Transport APIs
 
@@ -589,4 +592,4 @@ func (c *Client) PublishHealth(ctx context.Context, msg HealthEnvelope) error
 func (c *Client) SubscribeHealth(ctx context.Context, target string, handler func(context.Context, HealthEnvelope) error) error
 ```
 
-Both APIs reuse existing subject validation (`health.<target>`), subscription registration, and NATS reconnect recovery.
+Both APIs reuse existing subject validation (`health.<target>`), single-registration subscription tracking, and automatic NATS reconnect recovery without creating duplicate subscriptions.
