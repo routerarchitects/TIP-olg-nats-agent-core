@@ -298,7 +298,7 @@ func TestRegisterStateHandler_CallbackInvocation(t *testing.T) {
 
 	var received StateEnvelope
 	calls := 0
-	cb := client.bindStateCallback(func(_ context.Context, env StateEnvelope) error {
+	cb := client.bindStateCallback("vyos", func(_ context.Context, env StateEnvelope) error {
 		calls++
 		received = env
 		return nil
@@ -335,7 +335,16 @@ func TestRegisterStateHandler_CallbackInvocation(t *testing.T) {
 	cb(nil)
 
 	// 5. Handler panic recovered safely
-	panicCB := client.bindStateCallback(func(_ context.Context, env StateEnvelope) error {
+	// Mismatched target in envelope must be dropped before handler execution.
+	mismatchedEnv := validTestStateEnvelope()
+	mismatchedEnv.Target = "host"
+	mismatchedData, _ := json.Marshal(mismatchedEnv)
+	cb(&nats.Msg{Subject: "state.vyos", Data: mismatchedData})
+	if calls != 0 {
+		t.Fatalf("expected mismatched-target state message to be dropped (calls=%d), want 0", calls)
+	}
+
+	panicCB := client.bindStateCallback("vyos", func(_ context.Context, env StateEnvelope) error {
 		panic("boom")
 	})
 	panicCB(&nats.Msg{Subject: "state.vyos", Data: data})
@@ -490,6 +499,70 @@ func TestDecodeStateGetReply(t *testing.T) {
 	if !errors.Is(err, ErrMalformedStateGetReply) {
 		t.Fatalf("expected ErrMalformedStateGetReply for wrong version, got %v", err)
 	}
+
+	// 10. Malformed: Outer reply target != inner state envelope target
+	mismatchedInnerEnv := validTestStateEnvelope()
+	mismatchedInnerEnv.Target = "host"
+	mismatchedInnerReply := StateGetReply{
+		Version: "1.0",
+		Target:  "vyos",
+		State:   &mismatchedInnerEnv,
+	}
+	data, _ = json.Marshal(mismatchedInnerReply)
+	_, err = decodeStateGetReply(data)
+	if !errors.Is(err, ErrMalformedStateGetReply) {
+		t.Fatalf("expected ErrMalformedStateGetReply when outer target != inner target, got %v", err)
+	}
+
+	// 11. Malformed: Requested target != outer reply target (state and error replies)
+	hostEnv := validTestStateEnvelope()
+	hostEnv.Target = "host"
+	hostReply := StateGetReply{
+		Version: "1.0",
+		Target:  "host",
+		State:   &hostEnv,
+	}
+	data, _ = json.Marshal(hostReply)
+	if _, err = decodeStateGetReplyWithLimit(data, "host", maxStateWireSize, maxStatePayloadSize); err != nil {
+		t.Fatalf("expected matching dynamic target 'host' to succeed, got %v", err)
+	}
+	if _, err = decodeStateGetReplyWithLimit(data, "vyos", maxStateWireSize, maxStatePayloadSize); !errors.Is(err, ErrMalformedStateGetReply) {
+		t.Fatalf("expected ErrMalformedStateGetReply when requested target 'vyos' != reply target 'host', got %v", err)
+	}
+	errReplyOtherTarget := StateGetReply{
+		Version: "1.0",
+		Target:  "host",
+		Error:   &StateGetWireError{Code: CodeServiceBusy, Message: "busy"},
+	}
+	data, _ = json.Marshal(errReplyOtherTarget)
+	if _, err = decodeStateGetReplyWithLimit(data, "vyos", maxStateWireSize, maxStatePayloadSize); !errors.Is(err, ErrMalformedStateGetReply) {
+		t.Fatalf("expected ErrMalformedStateGetReply when requested target 'vyos' != error reply target 'host', got %v", err)
+	}
+
+	// 12. Malformed: Invalid outer target name (dots/wildcards) in both error and state replies
+	for _, badTarget := range []string{"bad.target", "*", ">", "vyos "} {
+		badErrReply := StateGetReply{
+			Version: "1.0",
+			Target:  badTarget,
+			Error:   &StateGetWireError{Code: CodeServiceBusy, Message: "busy"},
+		}
+		data, _ = json.Marshal(badErrReply)
+		if _, err = decodeStateGetReply(data); !errors.Is(err, ErrMalformedStateGetReply) {
+			t.Fatalf("expected ErrMalformedStateGetReply for invalid error reply target %q, got %v", badTarget, err)
+		}
+
+		badStateEnv := validTestStateEnvelope()
+		badStateEnv.Target = badTarget
+		badStateReply := StateGetReply{
+			Version: "1.0",
+			Target:  badTarget,
+			State:   &badStateEnv,
+		}
+		data, _ = json.Marshal(badStateReply)
+		if _, err = decodeStateGetReply(data); !errors.Is(err, ErrMalformedStateGetReply) {
+			t.Fatalf("expected ErrMalformedStateGetReply for invalid state reply target %q, got %v", badTarget, err)
+		}
+	}
 }
 
 func TestRequestState_DelegationAndErrors(t *testing.T) {
@@ -536,9 +609,10 @@ func TestRequestState_DelegationAndErrors(t *testing.T) {
 
 func TestRegisterStateGetHandler_Saturation_ServiceBusy(t *testing.T) {
 	// Worker pool capacity is 5.
+	m := &recordingStateGetMetrics{}
 	cfg := testConfig()
 	cfg.StateGetWorkers = 5
-	client, err := New(cfg)
+	client, err := New(cfg, WithMetrics(m))
 	if err != nil {
 		t.Fatalf("New returned unexpected error: %v", err)
 	}
@@ -549,18 +623,25 @@ func TestRegisterStateGetHandler_Saturation_ServiceBusy(t *testing.T) {
 		client.stateGetSem <- struct{}{}
 	}
 
-	// The 6th request should immediately receive CodeServiceBusy
+	// The 6th request should immediately reject with service_busy without invoking handler
+	handlerCalled := false
 	cb := client.bindStateGetCallback("vyos", func(context.Context) (StateEnvelope, error) {
+		handlerCalled = true
 		return validTestStateEnvelope(), nil
 	})
 
-	// When saturated, the callback attempts to publish to reply subject.
-	// Since there's no real NATS session connected, it returns immediately without blocking.
 	cb(&nats.Msg{
 		Subject: "state.get.vyos",
 		Reply:   "_INBOX.test1234",
 		Data:    nil,
 	})
+
+	if handlerCalled {
+		t.Fatal("expected handler not to be invoked when worker pool is saturated")
+	}
+	if got := m.subscribeCount(string(registry.KindStateGet), "state.get.vyos", "service_busy"); got != 1 {
+		t.Fatalf("expected service_busy metric count=1, got %d", got)
+	}
 
 	// Verify semaphore is still at 5 (all 5 filled)
 	if len(client.stateGetSem) != 5 {
@@ -886,5 +967,145 @@ func TestStateSizeLimits_ConfigurableMinimumFloor(t *testing.T) {
 	}
 	if cHigh.stateInnerPayloadLimit() != 2*1024*1024-stateWrapperOverhead {
 		t.Fatalf("expected 2MiB-4KiB inner limit, got %d", cHigh.stateInnerPayloadLimit())
+	}
+
+	// 3. Value above 2 MiB (e.g. 2.1 MiB) is capped at 2 MiB
+	cfgTooHigh := testConfig()
+	cfgTooHigh.StateMaxWireSize = 2*1024*1024 + 100*1024
+	cTooHigh, err := New(cfgTooHigh)
+	if err != nil {
+		t.Fatalf("New(cfgTooHigh): %v", err)
+	}
+	if cTooHigh.stateWireLimitValue() != 2*1024*1024 {
+		t.Fatalf("expected wire limit capped at 2MiB (%d), got %d", 2*1024*1024, cTooHigh.stateWireLimitValue())
+	}
+}
+
+func TestMarshalBoundedStateGetReply(t *testing.T) {
+	// 1. Oversized error message is truncated and fits within wire limit
+	hugeErrReply := StateGetReply{
+		Version: "1.0",
+		Target:  "vyos",
+		Error: &StateGetWireError{
+			Code:    CodeCollectionFailed,
+			Message: strings.Repeat("x", maxStateWireSize+5000),
+		},
+	}
+	data, fellBack, err := marshalBoundedStateGetReply("vyos", hugeErrReply, maxStateWireSize)
+	if err != nil {
+		t.Fatalf("unexpected error for bounded error reply: %v", err)
+	}
+	if fellBack {
+		t.Fatalf("expected truncation to fit within maxStateWireSize without fallback")
+	}
+	if len(data) > maxStateWireSize {
+		t.Fatalf("serialized error reply (%d) exceeds wire limit (%d)", len(data), maxStateWireSize)
+	}
+	if _, decErr := decodeStateGetReply(data); decErr == nil {
+		t.Fatalf("expected *StateGetError from decoded error reply, got nil")
+	}
+
+	// 2. Oversized state reply falls back to bounded error within small wire limit
+	env := validTestStateEnvelope()
+	env.Payload = json.RawMessage(`{"blob":"` + strings.Repeat("a", 4096) + `"}`)
+	stateReply := StateGetReply{
+		Version: "1.0",
+		Target:  "vyos",
+		State:   &env,
+	}
+	smallLimit := 256
+	data, fellBack, err = marshalBoundedStateGetReply("vyos", stateReply, smallLimit)
+	if err != nil {
+		t.Fatalf("unexpected error for fallback reply: %v", err)
+	}
+	if !fellBack {
+		t.Fatalf("expected fallback for oversized state reply")
+	}
+	if len(data) > smallLimit {
+		t.Fatalf("fallback reply (%d) exceeds limit (%d)", len(data), smallLimit)
+	}
+
+	// 3. Impossibly small wire limit fails instead of publishing oversized frame
+	if _, _, err := marshalBoundedStateGetReply("vyos", stateReply, 16); err == nil {
+		t.Fatalf("expected error when even minimal fallback exceeds wire limit")
+	}
+}
+
+type recordingStateGetMetrics struct {
+	testMetrics
+	mu            sync.Mutex
+	activeWorkers []int
+	subResults    []string
+}
+
+func (m *recordingStateGetMetrics) SetStateGetActiveWorkers(count int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.activeWorkers = append(m.activeWorkers, count)
+}
+
+func (m *recordingStateGetMetrics) IncSubscribe(kind, subject, result string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.subResults = append(m.subResults, kind+":"+subject+":"+result)
+}
+
+func (m *recordingStateGetMetrics) subscribeCount(kind, subject, result string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	want := kind + ":" + subject + ":" + result
+	count := 0
+	for _, got := range m.subResults {
+		if got == want {
+			count++
+		}
+	}
+	return count
+}
+
+func TestStateGetActiveWorkersGauge(t *testing.T) {
+	m := &recordingStateGetMetrics{}
+	client, err := New(testConfig(), WithMetrics(m))
+	if err != nil {
+		t.Fatalf("New returned unexpected error: %v", err)
+	}
+	client.callbacksEnabled.Store(true)
+	client.publishStateReply = func(_ string, _ []byte) {}
+
+	if got := client.ActiveStateGetWorkers(); got != 0 {
+		t.Fatalf("expected initial ActiveStateGetWorkers=0, got %d", got)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	cb := client.bindStateGetCallback("vyos", func(_ context.Context) (StateEnvelope, error) {
+		close(entered)
+		<-release
+		return validTestStateEnvelope(), nil
+	})
+
+	cb(&nats.Msg{Subject: "state.get.vyos", Reply: "_INBOX.1"})
+	<-entered
+
+	if got := client.ActiveStateGetWorkers(); got != 1 {
+		t.Fatalf("expected ActiveStateGetWorkers=1 while handler active, got %d", got)
+	}
+
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if client.ActiveStateGetWorkers() == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := client.ActiveStateGetWorkers(); got != 0 {
+		t.Fatalf("expected ActiveStateGetWorkers=0 after release, got %d", got)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.activeWorkers) < 2 || m.activeWorkers[0] != 1 || m.activeWorkers[len(m.activeWorkers)-1] != 0 {
+		t.Fatalf("expected activeWorkers gauge transitions [1 ... 0], got %v", m.activeWorkers)
 	}
 }

@@ -625,8 +625,21 @@ func (c *Client) PublishState(ctx context.Context, msg StateEnvelope) error {
 	return nil
 }
 
+// ActiveStateGetWorkers returns the number of currently occupied state.get worker slots.
+func (c *Client) ActiveStateGetWorkers() int {
+	if c == nil {
+		return 0
+	}
+	return len(c.stateGetSem)
+}
+
+const maxConfigurableStateWireSize = 2 * 1024 * 1024
+
 func (c *Client) stateWireLimitValue() int {
 	if c != nil && c.stateWireLimit >= maxStateWireSize {
+		if c.stateWireLimit > maxConfigurableStateWireSize {
+			return maxConfigurableStateWireSize
+		}
 		return c.stateWireLimit
 	}
 	return maxStateWireSize
@@ -689,7 +702,7 @@ func (c *Client) RequestState(ctx context.Context, target string) (StateEnvelope
 		}
 	}
 
-	return decodeStateGetReplyWithLimit(msg.Data, c.stateWireLimitValue(), c.stateInnerPayloadLimit())
+	return decodeStateGetReplyWithLimit(msg.Data, target, c.stateWireLimitValue(), c.stateInnerPayloadLimit())
 }
 
 // StoreDesiredConfig writes desired configuration to JetStream KV.

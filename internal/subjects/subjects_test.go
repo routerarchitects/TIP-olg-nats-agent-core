@@ -176,6 +176,24 @@ func TestPatternsFromConfigRejectsInvalidConfiguredPatterns(t *testing.T) {
 	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "action_pattern placeholder count is invalid")
 }
 
+func TestPatternsFromConfigRejectsCrossPatternCollisions(t *testing.T) {
+	if _, err := PatternsFromConfig(Config{StatePattern: DefaultStatusPattern}); err == nil {
+		t.Fatal("expected error when state_pattern collides with status_pattern")
+	}
+	if _, err := PatternsFromConfig(Config{StateGetPattern: DefaultStatePattern}); err == nil {
+		t.Fatal("expected error when state_get_pattern collides with state_pattern")
+	}
+	if _, err := PatternsFromConfig(Config{ConfigurePattern: DefaultResultPattern}); err == nil {
+		t.Fatal("expected error when configure_pattern collides with result_pattern")
+	}
+
+	p := DefaultPatterns()
+	p.StatePattern = p.StatusPattern
+	if _, err := NewBuilder(p); err == nil {
+		t.Fatal("expected NewBuilder to reject colliding state_pattern and status_pattern")
+	}
+}
+
 /*
 TC-SUBJECTS-BUILDER-006
 Type: Positive
