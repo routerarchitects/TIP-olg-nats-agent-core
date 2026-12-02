@@ -197,8 +197,9 @@ func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 	// Configure must succeed immediately while all 5 state workers are blocked
 	cfgCtx, cfgCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_, err = sender.SubmitConfigure(cfgCtx, agentcore.ConfigureCommand{
-		Target: "vyos",
-		UUID:   "cfg-1",
+		Version: "1.0",
+		Target:  "vyos",
+		UUID:    "cfg-1",
 	})
 	cfgCancel()
 	if err != nil {
