@@ -1031,6 +1031,37 @@ func TestMarshalBoundedStateGetReply(t *testing.T) {
 	}
 }
 
+func TestStateGetErrorFallbackDoesNotDoubleCountMetrics(t *testing.T) {
+	m := &recordingStateGetMetrics{}
+	client, err := New(testConfig(), WithMetrics(m))
+	if err != nil {
+		t.Fatalf("New returned unexpected error: %v", err)
+	}
+	client.callbacksEnabled.Store(true)
+	// Small broker limit forces error reply fallback without exceeding minimal fallback size
+	client.stateMaxPayload = 180
+
+	published := make(chan []byte, 1)
+	client.publishStateReply = func(_ string, data []byte) {
+		published <- data
+	}
+
+	cb := client.bindStateGetCallback("vyos", func(_ context.Context) (StateEnvelope, error) {
+		return StateEnvelope{}, errors.New(strings.Repeat("boom-", 80))
+	})
+
+	cb(&nats.Msg{Subject: "state.get.vyos", Reply: "_INBOX.1"})
+	select {
+	case <-published:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for fallback error reply")
+	}
+
+	if got := m.subscribeCount(string(registry.KindStateGet), "state.get.vyos", "handler_failed"); got != 1 {
+		t.Fatalf("expected handler_failed metric count=1 (no double count on fallback), got %d", got)
+	}
+}
+
 type recordingStateGetMetrics struct {
 	testMetrics
 	mu         sync.Mutex

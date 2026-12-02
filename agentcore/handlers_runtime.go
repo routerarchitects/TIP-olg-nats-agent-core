@@ -1058,7 +1058,7 @@ func (c *Client) bindStateGetCallback(target string, handler StateGetHandler) na
 			}
 			if fellBack {
 				c.logError("state get reply exceeded wire limit; sent bounded error fallback", "target", target, "subject", msg.Subject, "size_bytes", len(data), "limit_bytes", limit)
-				if c.options.metrics != nil {
+				if wasStateReply && c.options.metrics != nil {
 					c.options.metrics.IncSubscribe(string(registry.KindStateGet), msg.Subject, "handler_failed")
 				}
 			} else if wasStateReply && c.options.metrics != nil {
