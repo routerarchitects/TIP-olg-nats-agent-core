@@ -17,7 +17,7 @@ import (
 func TestStateRequestReplyIntegration(t *testing.T) {
 	srv := startTestNATSServer(t)
 
-	cfg := newIntegrationConfig(srv.URL, uniqueName("state-kv"), false)
+	cfg := newIntegrationConfig(srv.URL, uniqueName("state-kv"), true)
 	requester, err := agentcore.New(cfg)
 	if err != nil {
 		t.Fatalf("New requester failed: %v", err)
@@ -125,7 +125,7 @@ func TestStateRequestReplyIntegration(t *testing.T) {
 func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 	srv := startTestNATSServer(t)
 
-	cfg := newIntegrationConfig(srv.URL, uniqueName("state-iso-kv"), false)
+	cfg := newIntegrationConfig(srv.URL, uniqueName("state-iso-kv"), true)
 	sender, err := agentcore.New(cfg)
 	if err != nil {
 		t.Fatalf("New sender failed: %v", err)
