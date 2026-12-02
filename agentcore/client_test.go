@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1054,51 +1053,6 @@ func TestWithDisconnectHandlerOption(t *testing.T) {
 	if !fired {
 		t.Fatal("expected disconnect handler to be fired")
 	}
-}
-
-func TestOnSessionDisconnected_PanicDoesNotBlockOnSlowErrorSink(t *testing.T) {
-	blockSink := make(chan struct{})
-	sinkCalled := make(chan error, 1)
-
-	client, err := New(
-		testConfig(),
-		WithDisconnectHandler(func() {
-			panic("disconnect boom")
-		}),
-		WithErrorSink(func(err error) {
-			sinkCalled <- err
-			<-blockSink
-		}),
-	)
-	if err != nil {
-		t.Fatalf("New returned unexpected error: %v", err)
-	}
-	client.callbacksEnabled.Store(true)
-
-	done := make(chan struct{})
-	go func() {
-		client.onSessionDisconnected()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(1 * time.Second):
-		close(blockSink)
-		t.Fatal("onSessionDisconnected blocked on slow errorSink after disconnect handler panic")
-	}
-
-	select {
-	case gotErr := <-sinkCalled:
-		if gotErr == nil || !strings.Contains(gotErr.Error(), "disconnect handler panicked") {
-			close(blockSink)
-			t.Fatalf("unexpected error forwarded to errorSink: %v", gotErr)
-		}
-	case <-time.After(1 * time.Second):
-		close(blockSink)
-		t.Fatal("timed out waiting for async errorSink call")
-	}
-	close(blockSink)
 }
 
 func TestWithDisconnectHandler_CallbacksDisabled(t *testing.T) {

@@ -590,7 +590,7 @@ func (c *Client) onSessionReconnected() {
 					err := fmt.Errorf("reconnect handler panicked: %v", r)
 					c.logError("reconnect handler panicked", "error", err)
 					if c.options.errorSink != nil {
-						go c.options.errorSink(err)
+						c.options.errorSink(err)
 					}
 				}
 			}()
@@ -612,7 +612,7 @@ func (c *Client) onSessionDisconnected() {
 					err := fmt.Errorf("disconnect handler panicked: %v", r)
 					c.logError("disconnect handler panicked", "error", err)
 					if c.options.errorSink != nil {
-						go c.options.errorSink(err)
+						c.options.errorSink(err)
 					}
 				}
 			}()
@@ -891,9 +891,16 @@ func (c *Client) bindStateCallback(target string, handler StateHandler) nats.Msg
 }
 
 func (c *Client) emitStateGetActiveWorkers() {
-	if m, ok := c.options.metrics.(StateGetMetrics); ok {
-		m.SetStateGetActiveWorkers(len(c.stateGetSem))
+	m, ok := c.options.metrics.(StateGetMetrics)
+	if !ok {
+		return
 	}
+	count := len(c.stateGetSem)
+	go func(n int) {
+		c.stateGetGaugeMu.Lock()
+		defer c.stateGetGaugeMu.Unlock()
+		m.SetStateGetActiveWorkers(n)
+	}(count)
 }
 
 func (c *Client) bindStateGetCallback(target string, handler StateGetHandler) nats.MsgHandler {

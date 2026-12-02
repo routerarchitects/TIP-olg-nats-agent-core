@@ -175,6 +175,14 @@ func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 		t.Fatalf("RegisterConfigureHandler failed: %v", err)
 	}
 
+	actionReceived := make(chan struct{}, 1)
+	if err := worker.RegisterActionHandler("vyos", "ping", func(_ context.Context, _ agentcore.ActionCommand) error {
+		actionReceived <- struct{}{}
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterActionHandler failed: %v", err)
+	}
+
 	stateReceived := make(chan string, 2)
 	if err := sender.RegisterStateHandler("vyos", func(_ context.Context, env agentcore.StateEnvelope) error {
 		stateReceived <- env.UUID
@@ -183,18 +191,35 @@ func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 		t.Fatalf("RegisterStateHandler failed: %v", err)
 	}
 
+	satResults := make(chan error, 5)
 	for i := 0; i < 5; i++ {
 		go func() {
 			c, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
-			_, _ = sender.RequestState(c, "vyos")
+			_, reqErr := sender.RequestState(c, "vyos")
+			satResults <- reqErr
 		}()
 	}
 	for i := 0; i < 5; i++ {
-		<-entered
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatalf("timed out waiting for worker %d/5 to enter handler", i+1)
+		}
 	}
 
-	// Configure must succeed immediately while all 5 state workers are blocked
+	// 6th request during saturation must immediately receive CodeServiceBusy over NATS
+	busyCtx, busyCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, busyErr := sender.RequestState(busyCtx, "vyos")
+	busyCancel()
+	var busySGErr *agentcore.StateGetError
+	if !errors.As(busyErr, &busySGErr) || busySGErr.Code != agentcore.CodeServiceBusy {
+		close(release)
+		t.Fatalf("expected 6th RequestState to return *StateGetError(%q), got %v", agentcore.CodeServiceBusy, busyErr)
+	}
+
+	// Configure and action must both succeed immediately while all 5 state workers are blocked
 	cfgCtx, cfgCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_, err = sender.SubmitConfigure(cfgCtx, agentcore.ConfigureCommand{
 		Version: "1.0",
@@ -204,7 +229,7 @@ func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 	cfgCancel()
 	if err != nil {
 		close(release)
-		t.Fatalf("NotifyConfigure failed under state worker saturation: %v", err)
+		t.Fatalf("SubmitConfigure failed under state worker saturation: %v", err)
 	}
 	select {
 	case <-cfgReceived:
@@ -212,10 +237,50 @@ func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 		close(release)
 		t.Fatal("configure handler was blocked by saturated state.get workers")
 	}
-	close(release)
 
-	// 2. Broker restart -> subscription restoration -> subsequent state publication
+	actCtx, actCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, err = sender.SubmitAction(actCtx, agentcore.ActionCommand{
+		Version: "1.0",
+		Target:  "vyos",
+		Action:  "ping",
+	})
+	actCancel()
+	if err != nil {
+		close(release)
+		t.Fatalf("SubmitAction failed under state worker saturation: %v", err)
+	}
+	select {
+	case <-actionReceived:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("action handler was blocked by saturated state.get workers")
+	}
+
+	close(release)
+	for i := 0; i < 5; i++ {
+		select {
+		case reqErr := <-satResults:
+			if reqErr != nil {
+				t.Fatalf("saturated RequestState %d/5 failed: %v", i+1, reqErr)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for saturated RequestState %d/5 result", i+1)
+		}
+	}
+
+	// 2. Broker restart -> wait for reconnect & subscription restoration -> verify PublishState & RequestState
 	srv.restart(t)
+
+	reconnDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(reconnDeadline) {
+		if sender.Health().State == agentcore.StateConnected && worker.Health().State == agentcore.StateConnected {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if sender.Health().State != agentcore.StateConnected || worker.Health().State != agentcore.StateConnected {
+		t.Fatalf("clients did not reconnect after broker restart (sender=%s, worker=%s)", sender.Health().State, worker.Health().State)
+	}
 
 	pubCtx, pubCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer pubCancel()
@@ -229,20 +294,36 @@ func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 			Payload:   json.RawMessage(`{"restored":true}`),
 		})
 		if err == nil {
+			select {
+			case gotUUID := <-stateReceived:
+				if gotUUID == "post-restart-1" {
+					goto stateRestored
+				}
+			case <-time.After(200 * time.Millisecond):
+			}
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	t.Fatalf("timed out waiting for restored state subscription after broker restart (last publish err=%v)", err)
+
+stateRestored:
+	// Verify state.get subscription is also restored after broker restart
+	var postEnv agentcore.StateEnvelope
+	reqDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(reqDeadline) {
+		rCtx, rCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		postEnv, err = sender.RequestState(rCtx, "vyos")
+		rCancel()
+		if err == nil {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	if err != nil {
-		t.Fatalf("PublishState after broker restart failed: %v", err)
+		t.Fatalf("RequestState after broker restart failed: %v", err)
 	}
-
-	select {
-	case gotUUID := <-stateReceived:
-		if gotUUID != "post-restart-1" {
-			t.Fatalf("unexpected state UUID after restart: %q", gotUUID)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for restored state subscription after broker restart")
+	if postEnv.Target != "vyos" || postEnv.UUID != "u-post" {
+		t.Fatalf("unexpected post-restart RequestState envelope: %+v", postEnv)
 	}
 }

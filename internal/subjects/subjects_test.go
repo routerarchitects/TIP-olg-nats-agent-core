@@ -177,21 +177,19 @@ func TestPatternsFromConfigRejectsInvalidConfiguredPatterns(t *testing.T) {
 }
 
 func TestPatternsFromConfigRejectsCrossPatternCollisions(t *testing.T) {
-	if _, err := PatternsFromConfig(Config{StatePattern: DefaultStatusPattern}); err == nil {
-		t.Fatal("expected error when state_pattern collides with status_pattern")
-	}
-	if _, err := PatternsFromConfig(Config{StateGetPattern: DefaultStatePattern}); err == nil {
-		t.Fatal("expected error when state_get_pattern collides with state_pattern")
-	}
-	if _, err := PatternsFromConfig(Config{ConfigurePattern: DefaultResultPattern}); err == nil {
-		t.Fatal("expected error when configure_pattern collides with result_pattern")
-	}
+	_, err := PatternsFromConfig(Config{StatePattern: DefaultStatusPattern})
+	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "subject pattern conflict")
+
+	_, err = PatternsFromConfig(Config{StateGetPattern: DefaultStatePattern})
+	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "subject pattern conflict")
+
+	_, err = PatternsFromConfig(Config{ConfigurePattern: DefaultResultPattern})
+	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "subject pattern conflict")
 
 	p := DefaultPatterns()
 	p.StatePattern = p.StatusPattern
-	if _, err := NewBuilder(p); err == nil {
-		t.Fatal("expected NewBuilder to reject colliding state_pattern and status_pattern")
-	}
+	_, err = NewBuilder(p)
+	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "subject pattern conflict")
 }
 
 /*

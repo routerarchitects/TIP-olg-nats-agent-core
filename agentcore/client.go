@@ -150,6 +150,7 @@ type Client struct {
 	callbacksEnabled atomic.Bool
 
 	stateGetSem       chan struct{}
+	stateGetGaugeMu   sync.Mutex
 	stateGetTimeout   time.Duration
 	stateWireLimit    int
 	stateMaxPayload   int

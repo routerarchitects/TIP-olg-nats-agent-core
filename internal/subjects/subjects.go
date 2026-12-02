@@ -110,7 +110,7 @@ func validatePatterns(p Patterns) error {
 			return err
 		}
 		if prev, exists := seen[c.value]; exists {
-			return fmt.Errorf("subject pattern conflict: %s and %s cannot both use %q", prev, c.name, c.value)
+			return validationError("validate_subject_pattern", fmt.Sprintf("subject pattern conflict: %s and %s cannot both use %q", prev, c.name, c.value))
 		}
 		seen[c.value] = c.name
 	}
