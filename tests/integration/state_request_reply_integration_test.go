@@ -222,9 +222,12 @@ func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 	// Configure and action must both succeed immediately while all 5 state workers are blocked
 	cfgCtx, cfgCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_, err = sender.SubmitConfigure(cfgCtx, agentcore.ConfigureCommand{
-		Version: "1.0",
-		Target:  "vyos",
-		UUID:    "cfg-1",
+		Version:   "1.0",
+		RPCID:     "rpc-cfg-iso-1",
+		Target:    "vyos",
+		UUID:      "cfg-1",
+		Payload:   json.RawMessage(`{"hostname":"router-1"}`),
+		Timestamp: time.Now().UTC(),
 	})
 	cfgCancel()
 	if err != nil {
@@ -240,9 +243,13 @@ func TestStateReconnectAndConfigureIsolationIntegration(t *testing.T) {
 
 	actCtx, actCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_, err = sender.SubmitAction(actCtx, agentcore.ActionCommand{
-		Version: "1.0",
-		Target:  "vyos",
-		Action:  "ping",
+		Version:     "1.0",
+		RPCID:       "rpc-act-iso-1",
+		Target:      "vyos",
+		CommandType: "action",
+		Action:      "ping",
+		Payload:     json.RawMessage(`{"host":"127.0.0.1"}`),
+		Timestamp:   time.Now().UTC(),
 	})
 	actCancel()
 	if err != nil {
