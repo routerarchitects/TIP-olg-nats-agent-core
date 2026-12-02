@@ -1001,6 +1001,10 @@ func TestWithReconnectHandlerPanicSafety(t *testing.T) {
 		caughtErr = err
 	}
 
+	errCh := make(chan error, 1)
+	sink = func(err error) {
+		errCh <- err
+	}
 	handler := func() {
 		panic(panicMsg)
 	}
@@ -1016,8 +1020,10 @@ func TestWithReconnectHandlerPanicSafety(t *testing.T) {
 	// This function must run to completion without panicking.
 	client.onSessionReconnected()
 
-	if caughtErr == nil {
-		t.Fatal("expected panic to be reported to error sink, got nil error")
+	select {
+	case caughtErr = <-errCh:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected panic to be reported to error sink, timed out")
 	}
 
 	expectedMsg := "reconnect handler panicked: simulated database reconnect failure"
@@ -1081,8 +1087,9 @@ func TestWithDisconnectHandler_NoHandlerRegistered(t *testing.T) {
 func TestWithDisconnectHandlerPanicSafety(t *testing.T) {
 	panicMsg := "simulated disconnect handler panic"
 	var caughtErr error
+	errCh := make(chan error, 1)
 	sink := func(err error) {
-		caughtErr = err
+		errCh <- err
 	}
 
 	handler := func() {
@@ -1097,8 +1104,10 @@ func TestWithDisconnectHandlerPanicSafety(t *testing.T) {
 	client.callbacksEnabled.Store(true)
 	client.onSessionDisconnected()
 
-	if caughtErr == nil {
-		t.Fatal("expected panic to be reported to error sink, got nil error")
+	select {
+	case caughtErr = <-errCh:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected panic to be reported to error sink, timed out")
 	}
 
 	expectedMsg := "disconnect handler panicked: simulated disconnect handler panic"

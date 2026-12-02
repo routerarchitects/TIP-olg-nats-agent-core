@@ -165,9 +165,9 @@ As of the current implementation:
 2. Calling side receives the message through the library
 3. Correlation is performed using shared message fields
 
-### State flow (periodic operational state - planned)
+### State flow (periodic operational state)
 
-*(Note: State messaging architecture is specified in [SPEC.md](SPEC.md); library implementation of `PublishState` and `RegisterStateHandler` is planned for an upcoming release).*
+State messaging is implemented in `agentcore` via `PublishState`, `RegisterStateHandler`, `RegisterStateGetHandler`, and `RequestState` (see [SPEC.md](SPEC.md)).
 
 1. Publishing agent collects operational metrics and telemetry
 2. Agent calls `PublishState(...)` with a validated `StateEnvelope`
@@ -243,9 +243,9 @@ The main public APIs currently usable by an owning agent are:
 
 ---
 
-## Planned APIs (State Messaging Specification)
+## State Messaging APIs
 
-The dedicated state messaging contract defined in [SPEC.md](SPEC.md) is planned for upcoming implementation (PR #11 establishes the architectural specification):
+The dedicated state messaging contract defined in [SPEC.md](SPEC.md) is implemented in `agentcore`:
 
 - `type StateHandler func(context.Context, StateEnvelope) error`
 - `type StateGetHandler func(context.Context) (StateEnvelope, error)`
@@ -272,11 +272,13 @@ These APIs will provide standard periodic operational state publication, subscri
 
 ## Handler execution model
 
-Registered configure/action/result/status handlers (as well as planned state handlers), as well as the custom reconnect handler registered via `WithReconnectHandler`, are executed inline from the NATS subscription and connection callback paths.
+Registered configure/action/result/status/state handlers, as well as the custom reconnect handler registered via `WithReconnectHandler`, are executed inline from the NATS subscription and connection callback paths.
 
 Handlers and callbacks must return quickly. Any long-running or blocking work (for example, applying configurations, executing actions, or performing database reconnects inside the reconnect handler) must be offloaded by the agent to a separate goroutine, worker pool, or internal job queue. This prevents stalling the connection reconnect dispatch, avoids delaying subscription restorations, and prevents backpressure in callback processing.
 
-The library recovers from any panics thrown by user configure, action, result, status, and state handlers (which are caught, logged, and recorded as metrics failures). For the custom reconnect handler, any caught panic is logged and also reported to the registered `errorSink` (if provided) to prevent agent crashes.
+The library recovers from any panics thrown by user configure, action, result, status, and state handlers (which are caught, logged, and recorded as metrics failures). For custom reconnect and disconnect handlers, any caught panic is logged and reported to the registered `errorSink` (if provided) to prevent agent crashes.
+
+**`WithErrorSink` Contract:** Asynchronous error events do not imply asynchronous callback execution. The `errorSink` callback may be invoked synchronously from lifecycle or internal callback goroutines, must return quickly without blocking or panicking, and must be safe for concurrent invocation; any expensive or blocking error processing must be offloaded by the owning agent.
 
 The library owns subscription registration, callback binding, envelope decoding, and reconnect restore. Agents remain responsible for workload execution and handler concurrency policy.
 

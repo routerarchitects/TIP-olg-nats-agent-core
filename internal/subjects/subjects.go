@@ -82,29 +82,39 @@ func PatternsFromConfig(cfg Config) (Patterns, error) {
 		p.StateGetPattern = cfg.StateGetPattern
 	}
 
-	if err := validatePattern("configure_pattern", p.ConfigurePattern, 1); err != nil {
-		return Patterns{}, err
-	}
-	if err := validatePattern("action_pattern", p.ActionPattern, 2); err != nil {
-		return Patterns{}, err
-	}
-	if err := validatePattern("result_pattern", p.ResultPattern, 1); err != nil {
-		return Patterns{}, err
-	}
-	if err := validatePattern("status_pattern", p.StatusPattern, 1); err != nil {
-		return Patterns{}, err
-	}
-	if err := validatePattern("health_pattern", p.HealthPattern, 1); err != nil {
-		return Patterns{}, err
-	}
-	if err := validatePattern("state_pattern", p.StatePattern, 1); err != nil {
-		return Patterns{}, err
-	}
-	if err := validatePattern("state_get_pattern", p.StateGetPattern, 1); err != nil {
+	if err := validatePatterns(p); err != nil {
 		return Patterns{}, err
 	}
 
 	return p, nil
+}
+
+func validatePatterns(p Patterns) error {
+	checks := []struct {
+		name  string
+		value string
+		verbs int
+	}{
+		{"configure_pattern", p.ConfigurePattern, 1},
+		{"action_pattern", p.ActionPattern, 2},
+		{"result_pattern", p.ResultPattern, 1},
+		{"status_pattern", p.StatusPattern, 1},
+		{"health_pattern", p.HealthPattern, 1},
+		{"state_pattern", p.StatePattern, 1},
+		{"state_get_pattern", p.StateGetPattern, 1},
+	}
+
+	seen := make(map[string]string, len(checks))
+	for _, c := range checks {
+		if err := validatePattern(c.name, c.value, c.verbs); err != nil {
+			return err
+		}
+		if prev, exists := seen[c.value]; exists {
+			return validationError("validate_subject_pattern", fmt.Sprintf("subject pattern conflict: %s and %s cannot both use %q", prev, c.name, c.value))
+		}
+		seen[c.value] = c.name
+	}
+	return nil
 }
 
 // Builder centralizes subject generation for publish and subscribe paths.
@@ -114,25 +124,7 @@ type Builder struct {
 
 // NewBuilder creates a Builder with validated patterns.
 func NewBuilder(patterns Patterns) (*Builder, error) {
-	if err := validatePattern("configure_pattern", patterns.ConfigurePattern, 1); err != nil {
-		return nil, err
-	}
-	if err := validatePattern("action_pattern", patterns.ActionPattern, 2); err != nil {
-		return nil, err
-	}
-	if err := validatePattern("result_pattern", patterns.ResultPattern, 1); err != nil {
-		return nil, err
-	}
-	if err := validatePattern("status_pattern", patterns.StatusPattern, 1); err != nil {
-		return nil, err
-	}
-	if err := validatePattern("health_pattern", patterns.HealthPattern, 1); err != nil {
-		return nil, err
-	}
-	if err := validatePattern("state_pattern", patterns.StatePattern, 1); err != nil {
-		return nil, err
-	}
-	if err := validatePattern("state_get_pattern", patterns.StateGetPattern, 1); err != nil {
+	if err := validatePatterns(patterns); err != nil {
 		return nil, err
 	}
 

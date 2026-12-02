@@ -176,6 +176,22 @@ func TestPatternsFromConfigRejectsInvalidConfiguredPatterns(t *testing.T) {
 	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "action_pattern placeholder count is invalid")
 }
 
+func TestPatternsFromConfigRejectsCrossPatternCollisions(t *testing.T) {
+	_, err := PatternsFromConfig(Config{StatePattern: DefaultStatusPattern})
+	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "subject pattern conflict")
+
+	_, err = PatternsFromConfig(Config{StateGetPattern: DefaultStatePattern})
+	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "subject pattern conflict")
+
+	_, err = PatternsFromConfig(Config{ConfigurePattern: DefaultResultPattern})
+	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "subject pattern conflict")
+
+	p := DefaultPatterns()
+	p.StatePattern = p.StatusPattern
+	_, err = NewBuilder(p)
+	requireRuntimeError(t, err, runtimeerr.CodeValidation, "validate_subject_pattern", "subject pattern conflict")
+}
+
 /*
 TC-SUBJECTS-BUILDER-006
 Type: Positive

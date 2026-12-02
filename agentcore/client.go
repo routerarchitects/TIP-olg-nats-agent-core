@@ -89,7 +89,12 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithErrorSink injects a best-effort async error sink hook.
+// WithErrorSink injects a best-effort error sink hook for out-of-band session errors and
+// lifecycle callback panics. Receiving asynchronous error events does not imply asynchronous
+// callback execution: fn may be invoked synchronously on lifecycle or internal callback
+// goroutines (such as disconnect or reconnect panic recovery), must return quickly without
+// blocking or panicking, and must be safe for concurrent invocation. Offload any expensive
+// or blocking error handling inside the caller's implementation.
 func WithErrorSink(fn func(error)) Option {
 	return func(opts *clientOptions) error {
 		opts.errorSink = fn
@@ -625,8 +630,13 @@ func (c *Client) PublishState(ctx context.Context, msg StateEnvelope) error {
 	return nil
 }
 
+const maxConfigurableStateWireSize = 2 * 1024 * 1024
+
 func (c *Client) stateWireLimitValue() int {
 	if c != nil && c.stateWireLimit >= maxStateWireSize {
+		if c.stateWireLimit > maxConfigurableStateWireSize {
+			return maxConfigurableStateWireSize
+		}
 		return c.stateWireLimit
 	}
 	return maxStateWireSize
@@ -689,7 +699,7 @@ func (c *Client) RequestState(ctx context.Context, target string) (StateEnvelope
 		}
 	}
 
-	return decodeStateGetReplyWithLimit(msg.Data, c.stateWireLimitValue(), c.stateInnerPayloadLimit())
+	return decodeStateGetReplyWithLimit(msg.Data, target, c.stateWireLimitValue(), c.stateInnerPayloadLimit())
 }
 
 // StoreDesiredConfig writes desired configuration to JetStream KV.

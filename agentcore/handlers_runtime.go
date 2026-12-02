@@ -205,7 +205,7 @@ func (c *Client) registerStateHandler(target string, handler StateHandler, opts 
 		Target:     target,
 		Subject:    subject,
 		QueueGroup: subOpts.QueueGroup,
-		Callback:   c.bindStateCallback(handler),
+		Callback:   c.bindStateCallback(target, handler),
 	})
 	if err != nil {
 		return toPublicError(err)
@@ -849,7 +849,7 @@ func (c *Client) bindStatusCallback(handler StatusHandler) nats.MsgHandler {
 	}
 }
 
-func (c *Client) bindStateCallback(handler StateHandler) nats.MsgHandler {
+func (c *Client) bindStateCallback(target string, handler StateHandler) nats.MsgHandler {
 	return func(msg *nats.Msg) {
 		if !c.callbacksEnabled.Load() {
 			return
@@ -867,6 +867,13 @@ func (c *Client) bindStateCallback(handler StateHandler) nats.MsgHandler {
 			c.logWarn("dropping state message after decode/validate failure", "subject", msg.Subject, "error", err)
 			if c.options.metrics != nil {
 				c.options.metrics.IncSubscribe(string(registry.KindState), msg.Subject, "decode_failed")
+			}
+			return
+		}
+		if payload.Target != target {
+			c.logWarn("dropping state message with mismatched target", "subject", msg.Subject, "expected_target", target, "actual_target", payload.Target)
+			if c.options.metrics != nil {
+				c.options.metrics.IncSubscribe(string(registry.KindState), msg.Subject, "target_mismatch")
 			}
 			return
 		}
@@ -1038,35 +1045,23 @@ func (c *Client) bindStateGetCallback(target string, handler StateGetHandler) na
 				}
 			}
 
-			data, err := json.Marshal(reply)
-			if err != nil {
-				c.logError("failed to encode state get reply", "target", target, "error", err)
-				return
-			}
-
 			var nc *nats.Conn
 			if c.session != nil {
 				nc, _ = c.session.Connection()
 			}
-			if limit := c.effectiveStateWireLimit(nc); reply.State != nil && len(data) > limit {
-				c.logError("state get reply exceeds wire limit", "target", target, "subject", msg.Subject, "size_bytes", len(data), "limit_bytes", limit)
-				reply = StateGetReply{
-					Version: "1.0",
-					Target:  target,
-					Error: &StateGetWireError{
-						Code:    CodeCollectionFailed,
-						Message: fmt.Sprintf("serialized state reply (%d bytes) exceeds %d-byte wire limit", len(data), limit),
-					},
-				}
-				data, err = json.Marshal(reply)
-				if err != nil {
-					c.logError("failed to encode state get size-error reply", "target", target, "error", err)
-					return
-				}
-				if c.options.metrics != nil {
+			limit := c.effectiveStateWireLimit(nc)
+			wasStateReply := reply.State != nil
+			data, fellBack, err := marshalBoundedStateGetReply(target, reply, limit)
+			if err != nil {
+				c.logError("failed to encode bounded state get reply", "target", target, "subject", msg.Subject, "limit_bytes", limit, "error", err)
+				return
+			}
+			if fellBack {
+				c.logError("state get reply exceeded wire limit; sent bounded error fallback", "target", target, "subject", msg.Subject, "size_bytes", len(data), "limit_bytes", limit)
+				if wasStateReply && c.options.metrics != nil {
 					c.options.metrics.IncSubscribe(string(registry.KindStateGet), msg.Subject, "handler_failed")
 				}
-			} else if reply.State != nil && c.options.metrics != nil {
+			} else if wasStateReply && c.options.metrics != nil {
 				c.options.metrics.IncSubscribe(string(registry.KindStateGet), msg.Subject, "success")
 				c.options.metrics.ObserveHandlerLatency(string(registry.KindStateGet), msg.Subject, time.Since(started))
 			}
@@ -1227,11 +1222,68 @@ func decodeStateEnvelopeWithLimit(op string, data []byte, maxWire, maxInner int)
 	return msg, nil
 }
 
-func decodeStateGetReply(data []byte) (StateEnvelope, error) {
-	return decodeStateGetReplyWithLimit(data, maxStateWireSize, maxStatePayloadSize)
+const maxStateErrorMessageBytes = 1024
+
+func truncateErrorMessage(msg string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(msg) <= maxBytes {
+		return msg
+	}
+	const suffix = "..."
+	if maxBytes <= len(suffix) {
+		return msg[:maxBytes]
+	}
+	return msg[:maxBytes-len(suffix)] + suffix
 }
 
-func decodeStateGetReplyWithLimit(data []byte, maxWire, maxInner int) (StateEnvelope, error) {
+func marshalBoundedStateGetReply(target string, reply StateGetReply, limit int) ([]byte, bool, error) {
+	if reply.Error != nil {
+		reply.Error.Message = truncateErrorMessage(reply.Error.Message, maxStateErrorMessageBytes)
+	}
+	data, err := json.Marshal(reply)
+	if err != nil {
+		return nil, false, err
+	}
+	if limit <= 0 || len(data) <= limit {
+		return data, false, nil
+	}
+
+	fallbackMsg := fmt.Sprintf("serialized state reply (%d bytes) exceeds %d-byte wire limit", len(data), limit)
+	if reply.State == nil {
+		fallbackMsg = fmt.Sprintf("serialized error reply (%d bytes) exceeds %d-byte wire limit", len(data), limit)
+	}
+	fallback := StateGetReply{
+		Version: "1.0",
+		Target:  target,
+		Error: &StateGetWireError{
+			Code:    CodeCollectionFailed,
+			Message: truncateErrorMessage(fallbackMsg, maxStateErrorMessageBytes),
+		},
+	}
+	fbData, err := json.Marshal(fallback)
+	if err != nil {
+		return nil, true, err
+	}
+	if len(fbData) > limit {
+		fallback.Error.Message = "reply exceeds wire limit"
+		fbData, err = json.Marshal(fallback)
+		if err != nil {
+			return nil, true, err
+		}
+		if len(fbData) > limit {
+			return nil, true, fmt.Errorf("fallback state reply (%d bytes) exceeds wire limit (%d bytes)", len(fbData), limit)
+		}
+	}
+	return fbData, true, nil
+}
+
+func decodeStateGetReply(data []byte) (StateEnvelope, error) {
+	return decodeStateGetReplyWithLimit(data, "", maxStateWireSize, maxStatePayloadSize)
+}
+
+func decodeStateGetReplyWithLimit(data []byte, expectedTarget string, maxWire, maxInner int) (StateEnvelope, error) {
 	if len(data) == 0 || len(data) > maxWire {
 		return StateEnvelope{}, ErrMalformedStateGetReply
 	}
@@ -1239,7 +1291,10 @@ func decodeStateGetReplyWithLimit(data []byte, maxWire, maxInner int) (StateEnve
 	if err := json.Unmarshal(data, &reply); err != nil {
 		return StateEnvelope{}, ErrMalformedStateGetReply
 	}
-	if reply.Version != "1.0" || strings.TrimSpace(reply.Target) == "" {
+	if reply.Version != "1.0" || subjects.ValidateTarget(reply.Target) != nil {
+		return StateEnvelope{}, ErrMalformedStateGetReply
+	}
+	if expectedTarget != "" && reply.Target != expectedTarget {
 		return StateEnvelope{}, ErrMalformedStateGetReply
 	}
 	if (reply.State == nil && reply.Error == nil) || (reply.State != nil && reply.Error != nil) {
@@ -1259,6 +1314,9 @@ func decodeStateGetReplyWithLimit(data []byte, maxWire, maxInner int) (StateEnve
 	}
 	env := *reply.State
 	if err := validateStateEnvelopeWithLimit("decode_state_get_reply", env, maxInner); err != nil {
+		return StateEnvelope{}, ErrMalformedStateGetReply
+	}
+	if env.Target != reply.Target {
 		return StateEnvelope{}, ErrMalformedStateGetReply
 	}
 	return env, nil

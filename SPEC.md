@@ -339,9 +339,9 @@ The desired-config read API should return the decoded current desired-config rec
 
 The design does **not** require an API for loading arbitrary KV revisions.
 
-### 12.1 State Messaging Architecture & Implementation Scope (Planned APIs)
+### 12.1 State Messaging Architecture & Implementation Scope
 
-State messaging is specified as a first-class message kind throughout `agentcore`. The planned implementation scope encompasses:
+State messaging is implemented as a first-class message kind throughout `agentcore`. The implementation scope encompasses:
 
 1. **First-Class Message Kind (`KindState`):** Registered alongside `KindConfigure`, `KindAction`, `KindResult`, and `KindStatus`.
 2. **Standard Handler Signatures:**
@@ -473,7 +473,7 @@ State messaging is specified as a first-class message kind throughout `agentcore
    * **Immediate Rejection on Saturation (No Waiting Queue):** If all 5 worker slots are occupied when a request arrives, the handler must NOT buffer or queue the request. It immediately returns `StateGetReply` with `error.code: CodeServiceBusy` on the ephemeral NATS reply inbox.
    * **3-Second Collection Deadline:** Each live-state collection execution is bound to a strict 3-second context cancellation (`context.WithTimeout(ctx, 3*time.Second)`), preventing hung collections and ensuring completion well within caller NATS deadlines (e.g. uCentral's 5-second deadline).
    * **Nonblocking NATS Callback:** The NATS subscription callback must perform only envelope validation and semaphore admission, then hand off collection asynchronously to a worker goroutine. It must NEVER run the 3-second collection inline on the NATS subscription dispatcher thread, preventing starvation of configure or action handlers.
-   * **Capacity Release & Observability:** Worker capacity is released on every terminal condition (`defer sem.Release()`), covering successful completion, error, panic recovery, and context cancellation. The library exposes metrics for active workers (`gauge`), busy rejections (`counter`), and timeouts (`counter`).
+   * **Capacity Release & Observability:** On a 3-second context timeout, the `collection_timeout` response is returned immediately to the requester, while the worker slot remains occupied until the underlying collection handler terminates (preventing unbounded goroutine creation from hung handlers). Worker capacity is released via `defer` when the handler goroutine exits across success, error, panic recovery, and post-timeout termination. The library exposes busy rejections (`service_busy`), handler failures (`handler_failed`), and timeouts (`timeout`).
 9. **Required Test Matrix:**
    * Malformed and wildcard subject rejection.
    * Malformed or oversized payload rejection (> 1 MB).
@@ -485,9 +485,9 @@ State messaging is specified as a first-class message kind throughout `agentcore
    * Collection error: Handler returning Go error maps to `collection_failed` (`TestRequestState_CollectionFailed`).
    * Malformed wire reply: Reply with both `state` and `error` or neither returns `ErrMalformedStateGetReply` (`TestRequestState_Malformed_Dual`, `TestRequestState_Malformed_Empty`).
    * Transport errors: `nats.ErrNoResponders` and caller `context.DeadlineExceeded` propagated cleanly.
-   * Worker release verification across success, handler error, 3-second timeout, and panic recovery.
+   * Worker slot retention while a timed-out handler is still blocked, and release once the underlying handler exits across success, handler error, 3-second timeout, and panic recovery.
    * Subscription isolation: concurrent on-demand state collections do not starve or delay configure/action command dispatches.
-10. **Scope Boundary:** PR #11 establishes the architectural and interface contract as **strictly docs-only** until code implementation begins.
+
 
 ---
 
@@ -502,7 +502,7 @@ The library must **not** implement deep cloud business-policy validation.
 
 Public APIs must return clear, typed errors with structured codes where appropriate.
 
-The library must safely recover from panics thrown in user-supplied configure, action, result, status, and state handlers (which are caught, logged, and recorded in metrics as failures) and the custom reconnect handler, preventing application crashes. For session-level connection/reconnection failures and panics originating in the custom reconnect handler callback, errors/panics must also be propagated to the registered `errorSink` (if provided).
+The library must safely recover from panics thrown in user-supplied configure, action, result, status, and state handlers (which are caught, logged, and recorded in metrics as failures) and custom reconnect/disconnect handlers, preventing application crashes. For session-level connection/reconnection failures and panics originating in the custom reconnect or disconnect handler callbacks, errors/panics must also be propagated to the registered `errorSink` (if provided). Because asynchronous error events do not imply asynchronous callback execution, `WithErrorSink` callbacks may be invoked synchronously on lifecycle or internal callback goroutines, must return quickly without blocking or panicking, and must be safe for concurrent invocation (any expensive or blocking error processing must be offloaded by the owning agent).
 
 ### 13.1 Bounding State Handlers & Backpressure Policy
 
