@@ -890,19 +890,6 @@ func (c *Client) bindStateCallback(target string, handler StateHandler) nats.Msg
 	}
 }
 
-func (c *Client) emitStateGetActiveWorkers() {
-	m, ok := c.options.metrics.(StateGetMetrics)
-	if !ok {
-		return
-	}
-	count := len(c.stateGetSem)
-	go func(n int) {
-		c.stateGetGaugeMu.Lock()
-		defer c.stateGetGaugeMu.Unlock()
-		m.SetStateGetActiveWorkers(n)
-	}(count)
-}
-
 func (c *Client) bindStateGetCallback(target string, handler StateGetHandler) nats.MsgHandler {
 	return func(msg *nats.Msg) {
 		if !c.callbacksEnabled.Load() {
@@ -919,7 +906,6 @@ func (c *Client) bindStateGetCallback(target string, handler StateGetHandler) na
 
 		select {
 		case c.stateGetSem <- struct{}{}:
-			c.emitStateGetActiveWorkers()
 			// worker slot acquired
 		default:
 			c.logWarn("state get worker pool saturated, replying service_busy", "target", target, "subject", msg.Subject)
@@ -945,7 +931,6 @@ func (c *Client) bindStateGetCallback(target string, handler StateGetHandler) na
 		go func() {
 			defer func() {
 				<-c.stateGetSem
-				c.emitStateGetActiveWorkers()
 			}()
 
 			started := time.Now()

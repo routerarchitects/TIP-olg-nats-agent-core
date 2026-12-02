@@ -19,8 +19,3 @@ type Metrics interface {
 	IncSubscribe(kind, subject, result string)
 	ObserveHandlerLatency(kind, subject string, d time.Duration)
 }
-
-// StateGetMetrics is an optional extension of Metrics for observing state.get worker concurrency.
-type StateGetMetrics interface {
-	SetStateGetActiveWorkers(count int)
-}

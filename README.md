@@ -276,7 +276,9 @@ Registered configure/action/result/status/state handlers, as well as the custom 
 
 Handlers and callbacks must return quickly. Any long-running or blocking work (for example, applying configurations, executing actions, or performing database reconnects inside the reconnect handler) must be offloaded by the agent to a separate goroutine, worker pool, or internal job queue. This prevents stalling the connection reconnect dispatch, avoids delaying subscription restorations, and prevents backpressure in callback processing.
 
-The library recovers from any panics thrown by user configure, action, result, status, and state handlers (which are caught, logged, and recorded as metrics failures). For the custom reconnect handler, any caught panic is logged and also reported to the registered `errorSink` (if provided) to prevent agent crashes.
+The library recovers from any panics thrown by user configure, action, result, status, and state handlers (which are caught, logged, and recorded as metrics failures). For custom reconnect and disconnect handlers, any caught panic is logged and reported to the registered `errorSink` (if provided) to prevent agent crashes.
+
+**`WithErrorSink` Contract:** Asynchronous error events do not imply asynchronous callback execution. The `errorSink` callback may be invoked synchronously from lifecycle or internal callback goroutines, must return quickly without blocking or panicking, and must be safe for concurrent invocation; any expensive or blocking error processing must be offloaded by the owning agent.
 
 The library owns subscription registration, callback binding, envelope decoding, and reconnect restore. Agents remain responsible for workload execution and handler concurrency policy.
 

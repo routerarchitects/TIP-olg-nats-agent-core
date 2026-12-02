@@ -89,7 +89,12 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithErrorSink injects a best-effort async error sink hook.
+// WithErrorSink injects a best-effort error sink hook for out-of-band session errors and
+// lifecycle callback panics. Receiving asynchronous error events does not imply asynchronous
+// callback execution: fn may be invoked synchronously on lifecycle or internal callback
+// goroutines (such as disconnect or reconnect panic recovery), must return quickly without
+// blocking or panicking, and must be safe for concurrent invocation. Offload any expensive
+// or blocking error handling inside the caller's implementation.
 func WithErrorSink(fn func(error)) Option {
 	return func(opts *clientOptions) error {
 		opts.errorSink = fn
@@ -150,7 +155,6 @@ type Client struct {
 	callbacksEnabled atomic.Bool
 
 	stateGetSem       chan struct{}
-	stateGetGaugeMu   sync.Mutex
 	stateGetTimeout   time.Duration
 	stateWireLimit    int
 	stateMaxPayload   int
@@ -624,14 +628,6 @@ func (c *Client) PublishState(ctx context.Context, msg StateEnvelope) error {
 		return toPublicError(err)
 	}
 	return nil
-}
-
-// ActiveStateGetWorkers returns the number of currently occupied state.get worker slots.
-func (c *Client) ActiveStateGetWorkers() int {
-	if c == nil {
-		return 0
-	}
-	return len(c.stateGetSem)
 }
 
 const maxConfigurableStateWireSize = 2 * 1024 * 1024

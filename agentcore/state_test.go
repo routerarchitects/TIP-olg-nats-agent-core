@@ -1033,15 +1033,8 @@ func TestMarshalBoundedStateGetReply(t *testing.T) {
 
 type recordingStateGetMetrics struct {
 	testMetrics
-	mu            sync.Mutex
-	activeWorkers []int
-	subResults    []string
-}
-
-func (m *recordingStateGetMetrics) SetStateGetActiveWorkers(count int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.activeWorkers = append(m.activeWorkers, count)
+	mu         sync.Mutex
+	subResults []string
 }
 
 func (m *recordingStateGetMetrics) IncSubscribe(kind, subject, result string) {
@@ -1061,96 +1054,4 @@ func (m *recordingStateGetMetrics) subscribeCount(kind, subject, result string) 
 		}
 	}
 	return count
-}
-
-func TestStateGetActiveWorkersGauge(t *testing.T) {
-	m := &recordingStateGetMetrics{}
-	client, err := New(testConfig(), WithMetrics(m))
-	if err != nil {
-		t.Fatalf("New returned unexpected error: %v", err)
-	}
-	client.callbacksEnabled.Store(true)
-	client.publishStateReply = func(_ string, _ []byte) {}
-
-	if got := client.ActiveStateGetWorkers(); got != 0 {
-		t.Fatalf("expected initial ActiveStateGetWorkers=0, got %d", got)
-	}
-
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	cb := client.bindStateGetCallback("vyos", func(_ context.Context) (StateEnvelope, error) {
-		close(entered)
-		<-release
-		return validTestStateEnvelope(), nil
-	})
-
-	cb(&nats.Msg{Subject: "state.get.vyos", Reply: "_INBOX.1"})
-	<-entered
-
-	if got := client.ActiveStateGetWorkers(); got != 1 {
-		t.Fatalf("expected ActiveStateGetWorkers=1 while handler active, got %d", got)
-	}
-
-	close(release)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if client.ActiveStateGetWorkers() == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := client.ActiveStateGetWorkers(); got != 0 {
-		t.Fatalf("expected ActiveStateGetWorkers=0 after release, got %d", got)
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.activeWorkers) < 2 || m.activeWorkers[0] != 1 || m.activeWorkers[len(m.activeWorkers)-1] != 0 {
-		t.Fatalf("expected activeWorkers gauge transitions [1 ... 0], got %v", m.activeWorkers)
-	}
-}
-
-type blockingStateGetMetrics struct {
-	testMetrics
-	blockCh chan struct{}
-	called  chan int
-}
-
-func (m *blockingStateGetMetrics) SetStateGetActiveWorkers(count int) {
-	select {
-	case m.called <- count:
-	default:
-	}
-	<-m.blockCh
-}
-
-func TestStateGetActiveWorkersGauge_NonblockingAdmission(t *testing.T) {
-	m := &blockingStateGetMetrics{
-		blockCh: make(chan struct{}),
-		called:  make(chan int, 10),
-	}
-	client, err := New(testConfig(), WithMetrics(m))
-	if err != nil {
-		t.Fatalf("New returned unexpected error: %v", err)
-	}
-	client.callbacksEnabled.Store(true)
-	client.publishStateReply = func(_ string, _ []byte) {}
-
-	cb := client.bindStateGetCallback("vyos", func(_ context.Context) (StateEnvelope, error) {
-		return validTestStateEnvelope(), nil
-	})
-
-	done := make(chan struct{})
-	go func() {
-		cb(&nats.Msg{Subject: "state.get.vyos", Reply: "_INBOX.1"})
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(1 * time.Second):
-		close(m.blockCh)
-		t.Fatal("state.get subscription callback blocked on slow SetStateGetActiveWorkers")
-	}
-	close(m.blockCh)
 }
