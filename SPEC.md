@@ -619,7 +619,14 @@ func (c *Client) PublishHealth(ctx context.Context, msg HealthEnvelope) error
 func (c *Client) SubscribeHealth(ctx context.Context, target string, handler func(context.Context, HealthEnvelope) error) error
 ```
 
-- `PublishHealth` must permit publishing whenever Core NATS is connected (**both `StateConnected` and `StateDegraded`**), failing only when Core NATS itself is disconnected so JetStream/KV failures can still be reported.
+- `PublishHealth` must permit publishing whenever Core NATS is connected (**both `StateConnected` and `StateDegraded`**), failing only when Core NATS itself is disconnected. In `StateDegraded`, Core NATS pub-sub is still operational—only JetStream or KV is unhealthy—so allowing `PublishHealth` ensures JetStream/KV failures are still reported rather than silenced:
+
+  | Session State | Meaning | `PublishHealth` Behavior |
+  | --- | --- | --- |
+  | `StateConnected` | Core NATS connected and JetStream + KV ready | Allowed (publishes over Core NATS) |
+  | `StateDegraded` | Core NATS still connected; JetStream or KV down | Allowed (reports `jetstream`/`kv` failures) |
+  | `StateDisconnected` / `StateReconnecting` | Core NATS disconnected | Fails / dropped (no offline buffering) |
+
 - Both APIs reuse existing subject validation (`health.<target>`), single-registration subscription tracking, and automatic NATS reconnect recovery without creating duplicate subscriptions.
 
 ### 17.3 Multi-Component Aggregation (Optional Host/Container Aggregator)
