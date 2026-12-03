@@ -563,11 +563,32 @@ The following are normative design invariants:
 
 ## 17. Health Reporting (`health.<target>`)
 
-`olg-nats-agent-core` provides transport-only APIs for periodic health snapshots over Core NATS (`health.<target>`), keeping health collection, sanity scoring, and cloud JSON-RPC formatting outside the shared library.
+`olg-nats-agent-core` is the **central contract and transport library** for periodic health snapshots over Core NATS (`health.<target>`). It defines the shared health envelope and payload schema imported by both `olg-server-vyos-client-natsagent` and `olg-ucentral-client`, while keeping check execution, sanity calculation, and cloud JSON-RPC formatting outside the shared library.
 
-### 17.1 `HealthEnvelope`
+### 17.1 `HealthEnvelope` & Shared Payload Schema
 
 ```go
+type HealthStatus string
+
+const (
+    HealthStatusPass     HealthStatus = "pass"
+    HealthStatusFail     HealthStatus = "fail"
+    HealthStatusUnknown  HealthStatus = "unknown"
+    HealthStatusDisabled HealthStatus = "disabled"
+    HealthStatusSkipped  HealthStatus = "skipped"
+)
+
+type HealthCheckResult struct {
+    Status     HealthStatus `json:"status"`
+    DurationMS int64        `json:"duration_ms,omitempty"`
+    Reason     string       `json:"reason,omitempty"`
+}
+
+type HealthPayload struct {
+    Network map[string]HealthCheckResult `json:"network"`
+    System  map[string]HealthCheckResult `json:"system"`
+}
+
 type HealthEnvelope struct {
     Version   int             `json:"version"`
     Target    string          `json:"target"`
@@ -583,7 +604,7 @@ type HealthEnvelope struct {
 - `Timestamp` must be non-zero.
 - `Sanity` must be between `0` and `100`.
 - `Target` must be non-empty, pass safe target naming, and match the `health.<target>` subject.
-- `Payload` must be non-empty valid JSON with a maximum size of `1 MB`.
+- `Payload` must be non-empty valid JSON conforming to `HealthPayload` with a maximum size of `1 MB`.
 
 ### 17.2 Transport APIs
 
