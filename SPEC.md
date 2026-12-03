@@ -590,21 +590,27 @@ type HealthPayload struct {
 }
 
 type HealthEnvelope struct {
-    Version   int             `json:"version"`
-    Target    string          `json:"target"`
-    UUID      string          `json:"uuid"`
-    Timestamp time.Time       `json:"timestamp"`
-    Sanity    int             `json:"sanity"`
-    Payload   json.RawMessage `json:"payload"`
+    Version         int             `json:"version"`
+    Target          string          `json:"target"`
+    UUID            string          `json:"uuid"`
+    Timestamp       time.Time       `json:"timestamp"`
+    IntervalSeconds int             `json:"interval_seconds"`
+    Sanity          int             `json:"sanity"`
+    Payload         json.RawMessage `json:"payload"`
 }
 ```
 
 - `Version` must be `1` (integer protocol version for `HealthEnvelope`).
 - `UUID` must represent the **currently applied configuration UUID** (or `""` before first configuration; never the desired UUID).
-- `Timestamp` must be non-zero.
+- `Timestamp` must be non-zero (`!Timestamp.IsZero()`).
+- `IntervalSeconds` must be `> 0` (the producer's active reporting interval in seconds, e.g. `120`).
 - `Sanity` must be between `0` and `100`.
 - `Target` must be non-empty, pass safe target naming, and match the `health.<target>` subject.
-- `Payload` must be non-empty valid JSON conforming to `HealthPayload` with a maximum size of `1 MB`.
+- `Payload` must be non-empty, non-`null` valid JSON conforming to `HealthPayload`:
+  - Reject empty check names (`""`).
+  - Reject missing `status` or any status outside `{pass, fail, unknown, disabled, skipped}`.
+  - Reject negative `duration_ms` (`< 0`).
+- **Size limit:** The **complete serialized `HealthEnvelope` JSON** (not only the inner `Payload`) must not exceed `1 MB` (or the broker's configured max payload limit), including after multi-component aggregation.
 
 ### 17.2 Transport APIs
 
@@ -613,7 +619,8 @@ func (c *Client) PublishHealth(ctx context.Context, msg HealthEnvelope) error
 func (c *Client) SubscribeHealth(ctx context.Context, target string, handler func(context.Context, HealthEnvelope) error) error
 ```
 
-Both APIs reuse existing subject validation (`health.<target>`), single-registration subscription tracking, and automatic NATS reconnect recovery without creating duplicate subscriptions.
+- `PublishHealth` must permit publishing whenever Core NATS is connected (**both `StateConnected` and `StateDegraded`**), failing only when Core NATS itself is disconnected so JetStream/KV failures can still be reported.
+- Both APIs reuse existing subject validation (`health.<target>`), single-registration subscription tracking, and automatic NATS reconnect recovery without creating duplicate subscriptions.
 
 ### 17.3 Multi-Component Aggregation (Optional Host/Container Aggregator)
 
