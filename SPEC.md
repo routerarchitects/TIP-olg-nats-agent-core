@@ -614,3 +614,8 @@ func (c *Client) SubscribeHealth(ctx context.Context, target string, handler fun
 ```
 
 Both APIs reuse existing subject validation (`health.<target>`), single-registration subscription tracking, and automatic NATS reconnect recovery without creating duplicate subscriptions.
+
+### 17.3 Multi-Component Aggregation (Optional Host/Container Aggregator)
+
+- Individual VMs/containers/host monitors publish component health to `health.<component>` (e.g., `health.vyos`, `health.host`).
+- A Health Aggregator can subscribe to component subjects, merge their latest `HealthPayload`s, compute the overall appliance `Sanity`, preserve the primary applied config `UUID` (e.g., from `health.vyos`), mark silent/missing components as `fail`/`unknown`, and publish the merged `HealthEnvelope` to a distinct output subject (e.g., `health.appliance`) to avoid self-subscription loops.
