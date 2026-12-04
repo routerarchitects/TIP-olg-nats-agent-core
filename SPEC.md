@@ -558,3 +558,90 @@ The following are normative design invariants:
 9. Revision-driven config ordering and rollback semantics are out of scope.
 10. Platform-specific execution logic remains outside the shared library.
 11. `state.<target>` and `state.get.<target>` are used exclusively for periodic and on-demand operational state; `status.<target>` and `status.get.<target>` are reserved for lifecycle and execution progress.
+
+---
+
+## 17. Health Reporting (`health.<target>`)
+
+`olg-nats-agent-core` is the **central contract and transport library** for periodic health snapshots over Core NATS (`health.<target>`). It defines the shared health envelope and payload schema imported by both `olg-server-vyos-client-natsagent` and `olg-ucentral-client`, while keeping check execution, sanity calculation, and cloud JSON-RPC formatting outside the shared library.
+
+### 17.1 `HealthEnvelope` & Shared Payload Schema
+
+```go
+type HealthStatus string
+
+const (
+    HealthStatusPass     HealthStatus = "pass"
+    HealthStatusFail     HealthStatus = "fail"
+    HealthStatusUnknown  HealthStatus = "unknown"
+    HealthStatusDisabled HealthStatus = "disabled"
+    HealthStatusSkipped  HealthStatus = "skipped"
+)
+
+type HealthCheckResult struct {
+    Status     HealthStatus `json:"status"`
+    DurationMS int64        `json:"duration_ms,omitempty"`
+    Reason     string       `json:"reason,omitempty"`
+}
+
+type HealthPayload struct {
+    Network map[string]HealthCheckResult `json:"network"`
+    System  map[string]HealthCheckResult `json:"system"`
+}
+
+type HealthEnvelope struct {
+    Version         int             `json:"version"`
+    Target          string          `json:"target"`
+    UUID            string          `json:"uuid"`
+    Timestamp       time.Time       `json:"timestamp"`
+    IntervalSeconds int             `json:"interval_seconds,omitempty"`
+    Sanity          int             `json:"sanity"`
+    Payload         json.RawMessage `json:"payload"`
+}
+```
+
+- `Version` must be `1` (integer protocol version for `HealthEnvelope`).
+- `UUID` must represent the **currently applied configuration UUID** (or `""` before first configuration; never the desired UUID).
+- `Timestamp` must be non-zero (`!Timestamp.IsZero()`).
+- `IntervalSeconds`: Required on periodic `health.<target>` (`PublishHealth` / `SubscribeHealth`) with `60 <= IntervalSeconds <= 86400` (matching `metrics.health.yml` `60s` minimum and 24-hour maximum; use overflow-safe duration arithmetic for timers and `2 × IntervalSeconds`). Omitted (`0`, not serialized) on `health.get.<target>` request/reply responses. Include boundary tests for `59`, `60`, `86400`, `86401`, and large integers.
+- `Sanity` must be between `0` and `100`.
+- `Target` must be non-empty, pass safe target naming, and match the `health.<target>` subject.
+- `Payload` must be non-empty, non-`null` valid JSON validated by a reusable `ValidateHealthPayload(raw json.RawMessage) (HealthPayload, error)` contract (enforced on `PublishHealth`, `SubscribeHealth`, and cloud conversion):
+  - Require both `network` and `system` fields to be present as non-`null` JSON objects (reject `{}` with missing keys or `"network": null` / `"system": null`).
+  - Reject empty check names (`""`).
+  - Reject missing `status` or any status outside `{pass, fail, unknown, disabled, skipped}`.
+  - Reject negative `duration_ms` (`< 0`).
+  - Enforce a maximum `reason` string length of **`256` bytes**.
+- **Size limit:** The **complete serialized `HealthEnvelope` JSON** must not exceed `min(1 MB, nc.MaxPayload())` (falling back to `1 MB` when `nc.MaxPayload() <= 0`), enforced on **both** outbound `PublishHealth` and inbound `SubscribeHealth` before invoking the handler callback.
+
+### 17.2 Transport APIs
+
+```go
+func (c *Client) PublishHealth(ctx context.Context, msg HealthEnvelope) error
+func (c *Client) SubscribeHealth(ctx context.Context, target string, handler func(context.Context, HealthEnvelope) error) error
+func (c *Client) RequestHealth(ctx context.Context, target string) (HealthEnvelope, error)
+func (c *Client) RegisterHealthGetHandler(target string, handler func(context.Context) (HealthEnvelope, error)) error
+```
+
+- **Subject Conventions:**
+  - `health.<target>` — periodic component health publication/subscription.
+  - `health.get.<target>` — health request/reply.
+- **Core NATS Independence:** Both periodic health pub/sub and `health.get.<target>` request/reply operate independently of JetStream and KV readiness whenever Core NATS is connected (**both `StateConnected` and `StateDegraded`**), failing fast only when Core NATS itself is disconnected or reconnecting:
+
+  | Session State | Meaning | `PublishHealth` / `RequestHealth` Behavior |
+  | --- | --- | --- |
+  | `StateConnected` | Core NATS connected and JetStream + KV ready | Allowed (single-attempt over Core NATS) |
+  | `StateDegraded` | Core NATS still connected; JetStream or KV down | Allowed (single-attempt; reports `jetstream`/`kv` failures) |
+  | `StateDisconnected` / `StateReconnecting` | Core NATS disconnected or reconnecting | Fail fast & discard immediately (never enter NATS reconnect buffer or retry) |
+
+- **No Buffering, Retries, or Durable Storage:** Do not introduce durable request storage, automatic retries, or historical health replay. `PublishHealth` checks `nc.IsConnected()` before calling `nc.Publish` with a single attempt so disconnected/reconnecting reports fail fast and are discarded.
+- **Request/Reply Error & Worker Semantics (`health.get.<target>`):**
+  - `RequestHealth` uses the caller-provided `ctx` deadline and returns distinguishable typed/sentinel errors for **disconnected transport**, **missing responder**, **timeout**, and **invalid response**.
+  - `RegisterHealthGetHandler` must not block the NATS subscription dispatcher and must enforce a bounded worker limit (no unbounded concurrent collection workers).
+  - Reuses shared `HealthEnvelope`, `ValidateHealthPayload`, subject validation, message size limits (`min(1 MB, nc.MaxPayload())`), single-registration tracking, and automatic subscription recovery.
+- **Scope Boundary:** Keep health collection, component aggregation, sanity calculation, predefined failure reports, and cloud JSON-RPC conversion outside `olg-nats-agent-core`.
+
+### 17.3 Multi-Component Aggregation (`olg-host-ubuntu-natsagent`)
+
+- Individual VMs/containers publish component health to `health.<component>` (e.g., `health.vyos`).
+- `olg-host-ubuntu-natsagent` subscribes to component subjects, retains the latest valid report per component, and serves NATS request/reply on `health.get.appliance`—collecting host health, merging component payloads, computing appliance `Sanity`, preserving the primary applied `UUID`, and marking silent/missing components as `fail`/`unknown`.
