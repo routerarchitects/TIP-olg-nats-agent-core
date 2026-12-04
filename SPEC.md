@@ -606,10 +606,12 @@ type HealthEnvelope struct {
 - `IntervalSeconds` must be `> 0` (the producer's active reporting interval in seconds, e.g. `120`).
 - `Sanity` must be between `0` and `100`.
 - `Target` must be non-empty, pass safe target naming, and match the `health.<target>` subject.
-- `Payload` must be non-empty, non-`null` valid JSON conforming to `HealthPayload`:
+- `Payload` must be non-empty, non-`null` valid JSON validated by a reusable `ValidateHealthPayload(raw json.RawMessage) (HealthPayload, error)` contract (enforced on `PublishHealth`, `SubscribeHealth`, and cloud conversion):
+  - Require both `network` and `system` fields to be present as non-`null` JSON objects (reject `{}` with missing keys or `"network": null` / `"system": null`).
   - Reject empty check names (`""`).
   - Reject missing `status` or any status outside `{pass, fail, unknown, disabled, skipped}`.
   - Reject negative `duration_ms` (`< 0`).
+  - Enforce a bounded `reason` string length (e.g., `<= 256` bytes).
 - **Size limit:** The **complete serialized `HealthEnvelope` JSON** (not only the inner `Payload`) must not exceed `1 MB` (or the broker's configured max payload limit), including after multi-component aggregation.
 
 ### 17.2 Transport APIs
@@ -623,10 +625,11 @@ func (c *Client) SubscribeHealth(ctx context.Context, target string, handler fun
 
   | Session State | Meaning | `PublishHealth` Behavior |
   | --- | --- | --- |
-  | `StateConnected` | Core NATS connected and JetStream + KV ready | Allowed (publishes over Core NATS) |
-  | `StateDegraded` | Core NATS still connected; JetStream or KV down | Allowed (reports `jetstream`/`kv` failures) |
-  | `StateDisconnected` / `StateReconnecting` | Core NATS disconnected | Fails / dropped (no offline buffering) |
+  | `StateConnected` | Core NATS connected and JetStream + KV ready | Allowed (single-attempt publish over Core NATS) |
+  | `StateDegraded` | Core NATS still connected; JetStream or KV down | Allowed (single-attempt publish; reports `jetstream`/`kv` failures) |
+  | `StateDisconnected` / `StateReconnecting` | Core NATS disconnected or reconnecting | Fail fast & discard immediately (never enter NATS reconnect buffer or retry) |
 
+- **No Buffering or Retries:** `PublishHealth` must check that Core NATS is actively connected (`nc.IsConnected()`, i.e., not `StateDisconnected`/`StateReconnecting`) before calling `nc.Publish`, and must use a single publish attempt (bypassing generic publisher retries) so disconnected/reconnecting reports fail immediately and are discarded rather than buffered in NATS's reconnect buffer.
 - Both APIs reuse existing subject validation (`health.<target>`), single-registration subscription tracking, and automatic NATS reconnect recovery without creating duplicate subscriptions.
 
 ### 17.3 Multi-Component Aggregation (Optional Host/Container Aggregator)
