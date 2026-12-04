@@ -594,7 +594,7 @@ type HealthEnvelope struct {
     Target          string          `json:"target"`
     UUID            string          `json:"uuid"`
     Timestamp       time.Time       `json:"timestamp"`
-    IntervalSeconds int             `json:"interval_seconds"`
+    IntervalSeconds int             `json:"interval_seconds,omitempty"`
     Sanity          int             `json:"sanity"`
     Payload         json.RawMessage `json:"payload"`
 }
@@ -603,7 +603,7 @@ type HealthEnvelope struct {
 - `Version` must be `1` (integer protocol version for `HealthEnvelope`).
 - `UUID` must represent the **currently applied configuration UUID** (or `""` before first configuration; never the desired UUID).
 - `Timestamp` must be non-zero (`!Timestamp.IsZero()`).
-- `IntervalSeconds` must satisfy `1 <= IntervalSeconds <= 86400` (max 24 hours, ensuring `2 × IntervalSeconds` never overflows `time.Duration`).
+- `IntervalSeconds`: Required on periodic `health.<target>` (`PublishHealth` / `SubscribeHealth`) with `1 <= IntervalSeconds <= 86400` (max 24 hours, ensuring `2 × IntervalSeconds` never overflows `time.Duration`). Omitted (`0`, not serialized) on `health.get.<target>` request/reply responses.
 - `Sanity` must be between `0` and `100`.
 - `Target` must be non-empty, pass safe target naming, and match the `health.<target>` subject.
 - `Payload` must be non-empty, non-`null` valid JSON validated by a reusable `ValidateHealthPayload(raw json.RawMessage) (HealthPayload, error)` contract (enforced on `PublishHealth`, `SubscribeHealth`, and cloud conversion):
