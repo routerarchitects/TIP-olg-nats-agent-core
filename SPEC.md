@@ -603,7 +603,7 @@ type HealthEnvelope struct {
 - `Version` must be `1` (integer protocol version for `HealthEnvelope`).
 - `UUID` must represent the **currently applied configuration UUID** (or `""` before first configuration; never the desired UUID).
 - `Timestamp` must be non-zero (`!Timestamp.IsZero()`).
-- `IntervalSeconds` must be `> 0` (the producer's active reporting interval in seconds, e.g. `120`).
+- `IntervalSeconds` must satisfy `1 <= IntervalSeconds <= 86400` (max 24 hours, ensuring `2 × IntervalSeconds` never overflows `time.Duration`).
 - `Sanity` must be between `0` and `100`.
 - `Target` must be non-empty, pass safe target naming, and match the `health.<target>` subject.
 - `Payload` must be non-empty, non-`null` valid JSON validated by a reusable `ValidateHealthPayload(raw json.RawMessage) (HealthPayload, error)` contract (enforced on `PublishHealth`, `SubscribeHealth`, and cloud conversion):
@@ -611,8 +611,8 @@ type HealthEnvelope struct {
   - Reject empty check names (`""`).
   - Reject missing `status` or any status outside `{pass, fail, unknown, disabled, skipped}`.
   - Reject negative `duration_ms` (`< 0`).
-  - Enforce a bounded `reason` string length (e.g., `<= 256` bytes).
-- **Size limit:** The **complete serialized `HealthEnvelope` JSON** (not only the inner `Payload`) must not exceed `1 MB` (or the broker's configured max payload limit), including after multi-component aggregation.
+  - Enforce a maximum `reason` string length of **`256` bytes**.
+- **Size limit:** The **complete serialized `HealthEnvelope` JSON** must not exceed `min(1 MB, nc.MaxPayload())` (falling back to `1 MB` when `nc.MaxPayload() <= 0`), enforced on **both** outbound `PublishHealth` and inbound `SubscribeHealth` before invoking the handler callback.
 
 ### 17.2 Transport APIs
 
