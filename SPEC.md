@@ -619,20 +619,29 @@ type HealthEnvelope struct {
 ```go
 func (c *Client) PublishHealth(ctx context.Context, msg HealthEnvelope) error
 func (c *Client) SubscribeHealth(ctx context.Context, target string, handler func(context.Context, HealthEnvelope) error) error
+func (c *Client) RequestHealth(ctx context.Context, target string) (HealthEnvelope, error)
+func (c *Client) RegisterHealthGetHandler(target string, handler func(context.Context) (HealthEnvelope, error)) error
 ```
 
-- `PublishHealth` must permit publishing whenever Core NATS is connected (**both `StateConnected` and `StateDegraded`**), failing only when Core NATS itself is disconnected. In `StateDegraded`, Core NATS pub-sub is still operational—only JetStream or KV is unhealthy—so allowing `PublishHealth` ensures JetStream/KV failures are still reported rather than silenced:
+- **Subject Conventions:**
+  - `health.<target>` — periodic component health publication/subscription.
+  - `health.get.<target>` — health request/reply.
+- **Core NATS Independence:** Both periodic health pub/sub and `health.get.<target>` request/reply operate independently of JetStream and KV readiness whenever Core NATS is connected (**both `StateConnected` and `StateDegraded`**), failing fast only when Core NATS itself is disconnected or reconnecting:
 
-  | Session State | Meaning | `PublishHealth` Behavior |
+  | Session State | Meaning | `PublishHealth` / `RequestHealth` Behavior |
   | --- | --- | --- |
-  | `StateConnected` | Core NATS connected and JetStream + KV ready | Allowed (single-attempt publish over Core NATS) |
-  | `StateDegraded` | Core NATS still connected; JetStream or KV down | Allowed (single-attempt publish; reports `jetstream`/`kv` failures) |
+  | `StateConnected` | Core NATS connected and JetStream + KV ready | Allowed (single-attempt over Core NATS) |
+  | `StateDegraded` | Core NATS still connected; JetStream or KV down | Allowed (single-attempt; reports `jetstream`/`kv` failures) |
   | `StateDisconnected` / `StateReconnecting` | Core NATS disconnected or reconnecting | Fail fast & discard immediately (never enter NATS reconnect buffer or retry) |
 
-- **No Buffering or Retries:** `PublishHealth` must check that Core NATS is actively connected (`nc.IsConnected()`, i.e., not `StateDisconnected`/`StateReconnecting`) before calling `nc.Publish`, and must use a single publish attempt (bypassing generic publisher retries) so disconnected/reconnecting reports fail immediately and are discarded rather than buffered in NATS's reconnect buffer.
-- Both APIs reuse existing subject validation (`health.<target>`), single-registration subscription tracking, and automatic NATS reconnect recovery without creating duplicate subscriptions.
+- **No Buffering, Retries, or Durable Storage:** Do not introduce durable request storage, automatic retries, or historical health replay. `PublishHealth` checks `nc.IsConnected()` before calling `nc.Publish` with a single attempt so disconnected/reconnecting reports fail fast and are discarded.
+- **Request/Reply Error & Worker Semantics (`health.get.<target>`):**
+  - `RequestHealth` uses the caller-provided `ctx` deadline and returns distinguishable typed/sentinel errors for **disconnected transport**, **missing responder**, **timeout**, and **invalid response**.
+  - `RegisterHealthGetHandler` must not block the NATS subscription dispatcher and must enforce a bounded worker limit (no unbounded concurrent collection workers).
+  - Reuses shared `HealthEnvelope`, `ValidateHealthPayload`, subject validation, message size limits (`min(1 MB, nc.MaxPayload())`), single-registration tracking, and automatic subscription recovery.
+- **Scope Boundary:** Keep health collection, component aggregation, sanity calculation, predefined failure reports, and cloud JSON-RPC conversion outside `olg-nats-agent-core`.
 
-### 17.3 Multi-Component Aggregation (Optional Host/Container Aggregator)
+### 17.3 Multi-Component Aggregation (`olg-host-ubuntu-natsagent`)
 
-- Individual VMs/containers/host monitors publish component health to `health.<component>` (e.g., `health.vyos`, `health.host`).
-- A Health Aggregator can subscribe to component subjects, merge their latest `HealthPayload`s, compute the overall appliance `Sanity`, preserve the primary applied config `UUID` (e.g., from `health.vyos`), mark silent/missing components as `fail`/`unknown`, and publish the merged `HealthEnvelope` to a distinct output subject (e.g., `health.appliance`) to avoid self-subscription loops.
+- Individual VMs/containers publish component health to `health.<component>` (e.g., `health.vyos`).
+- `olg-host-ubuntu-natsagent` subscribes to component subjects, retains the latest valid report per component, and serves NATS request/reply on `health.get.appliance`—collecting host health, merging component payloads, computing appliance `Sanity`, preserving the primary applied `UUID`, and marking silent/missing components as `fail`/`unknown`.
